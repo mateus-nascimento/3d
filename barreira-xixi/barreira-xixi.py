@@ -1,18 +1,25 @@
 # -*- coding: utf-8 -*-
-"""Gera a proteção V11 com operações paramétricas nativas do FreeCAD."""
+"""Gera a barreira atual com duas laterais sem furos e central de 115 mm.
+
+A altura total do sólido é WallHeight + ChannelDepth: a calha em U desce
+ChannelDepth abaixo do apoio e a aba a 45° já termina em WallHeight.
+Na A1 Mini o volume é PrintSize (180 mm). A orientação do fatiador
+soma uns milímetros, então WallHeight = PrintSize - ChannelDepth - PrintMargin.
+"""
 import os, math, itertools
 import FreeCAD as App
 import Part, MeshPart, Mesh
 
-OUT = os.path.dirname(os.path.abspath(__file__))
+OUT = os.environ.get("BARREIRA_SAIDA", os.path.dirname(os.path.abspath(__file__)))
+os.makedirs(OUT, exist_ok=True)
 V = App.Vector
-doc = App.newDocument("ProtecaoCaixaV11")
+doc = App.newDocument("BarreiraXixi")
 params = doc.addObject("Spreadsheet::Sheet", "Params")
 params.Label = "Parâmetros (editar células B)"
 rows = [
-    ("Altura acima do apoio", "100 mm", "WallHeight"),
+    ("Altura acima do apoio", "=B23 - B11 - B25", "WallHeight"),
     ("Espessura da parede", "0.85 mm", "WallThickness"),
-    ("Comprimento de cada peça", "160 mm", "PieceLength"),
+    ("Comprimento de cada lateral", "160 mm", "PieceLength"),
     ("Sobreposição", "20 mm", "Overlap"),
     ("Raio do percurso", "85 mm", "CornerRadius"),
     ("Arco de cada retorno", "80 mm", "ReturnArc"),
@@ -22,16 +29,18 @@ rows = [
     ("Profundidade das pernas abaixo do apoio", "12 mm", "ChannelDepth"),
     ("Folga de cola na união", "0.2 mm", "GlueGap"),
     ("Comprimento inclinado da aba superior", "10 mm", "TopLeg"),
-    ("Comprimento montado", "=3 * B4 - 2 * B5", "TotalLength"),
+    ("Comprimento montado", "=2 * B4 + B22 - 2 * B5", "TotalLength"),
     ("Trecho reto total", "=B14 - 2 * B7", "StraightLength"),
     ("Trecho reto de uma lateral", "=B4 - B7", "SideStraight"),
     ("Início da central", "=B16 - B5", "CenterStart"),
-    ("Fim da central", "=B17 + B4", "CenterEnd"),
+    ("Fim da central", "=B17 + B22", "CenterEnd"),
     ("Início do trecho reto direito", "=B15 - B16", "RightStart"),
     ("Abertura interna da calha", "=B9 + 2 * B10", "ChannelWidth"),
     ("Ângulo de retorno (graus)", "=B7 / B6 * 180 / pi", "TurnDegrees"),
-    ("Lado do furo quadrado", "4 mm", "HoleSize"),
-    ("Distância do centro do furo ao topo", "15 mm", "HoleDrop"),
+    ("Largura total da central", "115 mm", "CentralWidth"),
+    ("Volume da impressora (A1 Mini)", "180 mm", "PrintSize"),
+    ("Altura total do sólido", "=B2 + B11", "TotalHeight"),
+    ("Folga de altura na impressão", "5 mm", "PrintMargin"),
 ]
 params.set("A1","Parâmetro"); params.set("B1","Valor")
 for i,(label,value,alias) in enumerate(rows,2):
@@ -44,7 +53,7 @@ def expr(s):
     # All named quantities refer to the spreadsheet.
     import re
     s=s.replace("(0)", "(0 mm)")
-    return re.sub(r'\b(WallHeight|WallThickness|PieceLength|Overlap|CornerRadius|ReturnArc|TopWidth|RimWidth|RimClearance|ChannelDepth|GlueGap|TopLeg|TotalLength|StraightLength|SideStraight|CenterStart|CenterEnd|RightStart|ChannelWidth|TurnDegrees|HoleSize|HoleDrop)\b', r'Params.\1', s)
+    return re.sub(r'\b(WallHeight|WallThickness|PieceLength|Overlap|CornerRadius|ReturnArc|TopWidth|RimWidth|RimClearance|ChannelDepth|GlueGap|TopLeg|TotalLength|StraightLength|SideStraight|CenterStart|CenterEnd|RightStart|ChannelWidth|TurnDegrees|CentralWidth|PrintSize|TotalHeight|PrintMargin)\b', r'Params.\1', s)
 def setexpr(obj, prop, formula):
     obj.setExpression(prop, expr(formula))
 def make(typ,name,label):
@@ -147,10 +156,8 @@ def fuse(a,b,name,label):
 def cut(a,b,name,label):
     o=make("Part::Cut",name,label);o.Base=a;o.Tool=b;o.Refine=True;ops.addObject(o);return o
 bl=box("StockLeft","0","SideStraight","-"+big,span,z0,span)
-bc=box("StockCenter","CenterStart","PieceLength","-"+big,span,z0,span)
 br=box("StockRight","RightStart","SideStraight","-"+big,span,z0,span)
 sl=common(straight,bl,"StraightLeft","Reta esquerda")
-sc=common(straight,bc,"Central","Central")
 sr=common(straight,br,"StraightRight","Reta direita")
 left=fuse(sl,al,"RawLeft","Lateral esquerda antes da união")
 right=fuse(sr,ar,"RawRight","Lateral direita antes da união")
@@ -171,18 +178,29 @@ tabL=box("TabLeft","CenterStart","Overlap",tabY,"WallThickness",lapZ,lapH)
 tabR=box("TabRight","RightStart","Overlap",tabY,"WallThickness",lapZ,lapH)
 leftBridge=fuse(shortL,bridgeL,"LeftBridge","Ponte esquerda")
 rightBridge=fuse(shortR,bridgeR,"RightBridge","Ponte direita")
-leftTab=fuse(leftBridge,tabL,"LeftWithTab","Esquerda com lingueta")
-rightTab=fuse(rightBridge,tabR,"RightWithTab","Direita com lingueta")
-holeXLeft="SideStraight / 2 - HoleSize / 2"
-holeXRight="StraightLength - SideStraight / 2 - HoleSize / 2"
-holeZ="WallHeight - HoleDrop - HoleSize / 2"
-holeL=box("HoleLeft",holeXLeft,"HoleSize","-"+big,span,holeZ,"HoleSize")
-holeR=box("HoleRight",holeXRight,"HoleSize","-"+big,span,holeZ,"HoleSize")
-leftFinal=cut(leftTab,holeL,"Esquerda","Esquerda")
-rightFinal=cut(rightTab,holeR,"Direita","Direita")
-centerFinal=sc
-sampleStock=box("StockSample","StraightLength / 2 - 10 mm","20 mm","-"+big,span,"-"+D,D+" + ChannelWidth / 2 + WallThickness + 5 mm")
-sample=common(sc,sampleStock,"AmostraCalha","Amostra curta da calha")
+# As laterais terminam nas linguetas de união, sem cortes para furos.
+leftFinal=fuse(leftBridge,tabL,"Esquerda","Esquerda")
+rightFinal=fuse(rightBridge,tabR,"Direita","Direita")
+
+# Central plana, sem calha inferior. O perfil superior segue as laterais.
+centralPoints=[
+ ("0 mm","-ChannelDepth"),
+ ("0 mm",baseInner),
+ ("WallThickness + ("+tipInnerU+")",tipInnerZ),
+ ("WallThickness + ("+tipU+")","WallHeight"),
+ ("WallThickness",base),
+ ("WallThickness","-ChannelDepth"),
+]
+centralEdges=[]
+for i,(a,b) in enumerate(zip(centralPoints,centralPoints[1:]+centralPoints[:1])):
+ e=make("Part::Line","PerfilCentral"+str(i+1),"Perfil central "+str(i+1))
+ for prop,val in [("X1","CenterStart"),("X2","CenterStart"),("Y1",a[0]),("Z1",a[1]),("Y2",b[0]),("Z2",b[1])]:
+  setexpr(e,prop,val)
+ profile_group.addObject(e)
+ centralEdges.append(e)
+centralFace=make("Part::Face","SecaoCentral","Seção da central")
+centralFace.Sources=centralEdges;profile_group.addObject(centralFace)
+centerFinal=extrusion(centralFace,"CentralWidth","Central","Central")
 finals=[leftFinal,centerFinal,rightFinal]
 for o in finals:
     # Group membership does not affect the dependency graph.
@@ -216,28 +234,24 @@ for o,name in zip(finals,["Esquerda","Central","Direita"]):
     sh.rotate(V(0,0,0),V(0,0,1),angle)
     bb=sh.BoundBox
     print(name,"rotacao STL",angle,"bbox",bb.XLength,bb.YLength,bb.ZLength,flush=True)
-    if bb.XLength+10>180.001 or bb.YLength+10>180.001 or bb.ZLength>180.001:
+    bed=float(params.PrintSize)
+    if bb.XLength+10>bed+0.001 or bb.YLength+10>bed+0.001 or bb.ZLength>bed+0.001:
         raise RuntimeError("Peça excede a mesa com brim: "+name)
     mesh=MeshPart.meshFromShape(Shape=sh,LinearDeflection=0.06,AngularDeflection=0.12,Relative=False)
     if not mesh.isSolid(): raise RuntimeError("Malha aberta: "+name)
     mesh.translate(-bb.XMin,-bb.YMin,-bb.ZMin)
-    mesh.write(os.path.join(OUT,"Protecao_"+name+"_V11.stl"))
+    mesh.write(os.path.join(OUT,"Placa_Central.stl" if name=="Central" else "Protecao_"+name+".stl"))
 doc.recompute()
-sampleMesh=MeshPart.meshFromShape(Shape=sample.Shape,LinearDeflection=0.04,AngularDeflection=0.10,Relative=False)
-assert sample.Shape.isValid() and len(sample.Shape.Solids)==1 and sampleMesh.isSolid()
-bb=sample.Shape.BoundBox
-sampleMesh.translate(-bb.XMin,-bb.YMin,-bb.ZMin)
-sampleMesh.write(os.path.join(OUT,"Amostra_Calha_V11.stl"))
-doc.saveAs(os.path.join(OUT,"Protecao_Caixa_Areia_V11.FCStd"))
-print("Concluído",flush=True)
-
-
-
-
-
-
-
-
-
-
-
+# A interface gráfica é opcional. O gerador também funciona no Python do FreeCAD.
+if getattr(App,"GuiUp",False):
+ import FreeCADGui as Gui
+ for o,color in [(leftFinal,(0.24,0.65,0.65)),(centerFinal,(0.25,0.56,0.73)),(rightFinal,(0.24,0.65,0.65))]:
+  o.ViewObject.ShapeColor=color
+  o.ViewObject.LineColor=(0.13,0.23,0.28)
+  o.ViewObject.Visibility=True
+ view=Gui.activeDocument().activeView()
+ view.viewIsometric();view.fitAll();Gui.updateGui()
+ view.saveImage(os.path.join(OUT,"preview.png"),1400,900,"White")
+doc.recompute()
+doc.saveAs(os.path.join(OUT,"barreira-xixi.FCStd"))
+print("Conjunto concluído",flush=True)
