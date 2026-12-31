@@ -16,6 +16,11 @@ import Part
 import math
 import os
 import re
+import sys
+
+ONLY_CENTRAL = ("--only-central" in sys.argv) or (
+    os.environ.get("BARREIRA_APENAS_CENTRAL") == "1"
+)
 
 OUT = os.environ.get(
     "BARREIRA_SAIDA",
@@ -60,6 +65,9 @@ raw_rows = [
     ("Folga de altura na impressão", "5 mm", "PrintMargin"),
     ("Altura da rampa a 45°", "=ChannelWidth + WallThickness", "RampHeight"),
     ("Cateto do chanfro na aba (45°)", "5 mm", "ChamferSize"),
+    ("Lingueta de colagem por lado da central", "22 mm", "CentralTabLen"),
+    ("Altura da lingueta da central", "130 mm", "CentralTabHeight"),
+    ("Comprimento total da central", "=CentralWidth + 2 * CentralTabLen", "CentralTotalWidth"),
 ]
 
 cell_of = {alias: f"B{i}" for i, (_, _, alias) in enumerate(raw_rows, 2)}
@@ -293,7 +301,14 @@ for i, (a, b) in enumerate(zip(central_points, central_points[1:] + central_poin
 central_face = make("Part::Face", "SecaoCentral", "Seção da central")
 central_face.Sources = central_edges
 profile_group.addObject(central_face)
-center_final = extrusion(central_face, "CentralWidth", "Central", "Central")
+if ONLY_CENTRAL:
+    center_core = extrusion(central_face, "CentralWidth", "CentralMiolo", "Miolo da central")
+    tab_c_l = box("CentralTabLeft", "CenterStart - CentralTabLen", "CentralTabLen", "0 mm", T, "0 mm", "CentralTabHeight")
+    tab_c_r = box("CentralTabRight", "CenterEnd", "CentralTabLen", "0 mm", T, "0 mm", "CentralTabHeight")
+    center_with_l = fuse(center_core, tab_c_l, "CentralComAbaEsq", "Central com lingueta esquerda")
+    center_final = fuse(center_with_l, tab_c_r, "Central", "Central")
+else:
+    center_final = extrusion(central_face, "CentralWidth", "Central", "Central")
 
 finals = [left_final, center_final, right_final]
 for o in finals:
@@ -310,18 +325,114 @@ params.Visibility = False
 doc.recompute()
 
 print("=== Parâmetros calculados ===", flush=True)
-for alias in ("TotalHeight", "WallHeight", "RampHeight", "ChannelDepth", "ChannelWidth", "WallThickness", "TopLeg", "ChamferSize", "GlueGap"):
+for alias in (
+    "TotalHeight",
+    "WallHeight",
+    "RampHeight",
+    "ChannelDepth",
+    "ChannelWidth",
+    "WallThickness",
+    "TopLeg",
+    "ChamferSize",
+    "GlueGap",
+    "CentralTabLen",
+    "CentralTabHeight",
+    "CentralTotalWidth",
+):
     print(f"{alias} = {float(getattr(params, alias)):.4f} mm", flush=True)
 
 c_val = float(params.ChamferSize)
 if c_val <= 0 or c_val > float(params.TopLeg):
     raise RuntimeError(f"ChamferSize fora do intervalo (0, TopLeg]: {c_val:.4f} mm")
 
+if float(params.CentralTabHeight) > float(params.WallHeight):
+    raise RuntimeError("CentralTabHeight ultrapassa WallHeight (invadiria a rampa da calha)")
+
+t_val = float(params.WallThickness)
+
+# Checagem global de overhangs em todas as peças (faces voltadas para baixo fora de Z=0).
+def check_overhangs(shape, label, max_deg=45.0):
+    worst = 0.0
+    for fi, face in enumerate(shape.Faces):
+        bb = face.BoundBox
+        if bb.ZMax < 1e-4:
+            # Face apoiada diretamente na mesa (Z=0).
+            continue
+        umin, umax, vmin, vmax = face.ParameterRange
+        us = [umin + (umax - umin) * k / 4.0 for k in range(5)]
+        vs = [vmin + (vmax - vmin) * k / 4.0 for k in range(5)]
+        for u in us:
+            for v in vs:
+                try:
+                    n = face.normalAt(u, v)
+                except Exception:
+                    continue
+                if n.z < -1e-6:
+                    horiz = math.hypot(n.x, n.y)
+                    deg = math.degrees(math.atan2(-n.z, horiz))
+                    if deg > worst:
+                        worst = deg
+                    if deg > max_deg + 0.01:
+                        raise RuntimeError(
+                            f"Overhang acima de {max_deg}° em {label} face {fi}: {deg:.2f}° (z~{bb.ZMin:.2f})"
+                        )
+    print(f"{label}: pior overhang fora da mesa = {worst:.4f}°", flush=True)
+
+
+max_z_allowed = float(params.TotalHeight)
+bed = float(params.PrintSize)
+
+if ONLY_CENTRAL:
+    sh = center_final.Shape
+    print(center_final.Label, "valid", sh.isValid(), "solids", len(sh.Solids), "volume", f"{sh.Volume:.2f}", flush=True)
+    if sh.isNull() or not sh.isValid() or len(sh.Solids) != 1 or sh.Volume <= 0:
+        raise RuntimeError("Sólido inválido: " + center_final.Label)
+    expected_len = float(params.CentralTotalWidth)
+    actual_len = sh.BoundBox.XLength
+    print(f"Comprimento total da central: {actual_len:.4f} mm (esperado {expected_len:.4f} mm)", flush=True)
+    if abs(actual_len - expected_len) > 0.01:
+        raise RuntimeError("Comprimento da central diferente de CentralTotalWidth")
+    folga_calha = float(params.WallHeight) - float(params.CentralTabHeight)
+    print(f"Folga vertical até início da rampa da calha: {folga_calha:.4f} mm", flush=True)
+    bed_faces = [f for f in sh.Faces if f.BoundBox.ZMax < 1e-4 and abs(f.BoundBox.ZMin) < 1e-4]
+    bed_area = sum(f.Area for f in bed_faces)
+    print(f"Área apoiada na mesa (Z=0) Central: {bed_area:.2f} mm²", flush=True)
+    if bed_area <= 0:
+        raise RuntimeError("Sem face apoiada em Z=0 em Central")
+    zmin = min(v.Point.z for v in sh.Vertexes)
+    zmax = max(v.Point.z for v in sh.Vertexes)
+    print("Central Z min/max", f"{zmin:.4f}/{zmax:.4f}", "bbox original", sh.BoundBox, flush=True)
+    if abs(zmin) > 1e-4:
+        raise RuntimeError(f"Base fora de Z=0 em Central: {zmin}")
+    if zmax > max_z_allowed + 1e-4:
+        raise RuntimeError(f"Altura excede {max_z_allowed} mm em Central: {zmax}")
+    check_overhangs(sh, "Central", 45.0)
+    candidates = []
+    for angle in range(-45, 46, 3):
+        rotated = sh.copy()
+        rotated.rotate(V(0, 0, 0), V(0, 0, 1), angle)
+        bounds = rotated.BoundBox
+        candidates.append((max(bounds.XLength, bounds.YLength), abs(angle), angle))
+    angle = min(candidates)[2]
+    sh_rot = sh.copy()
+    sh_rot.rotate(V(0, 0, 0), V(0, 0, 1), angle)
+    bb = sh_rot.BoundBox
+    print("Central rotacao STL", angle, "bbox", f"{bb.XLength:.2f} x {bb.YLength:.2f} x {bb.ZLength:.2f}", flush=True)
+    if bb.XLength + 10 > bed + 0.001 or bb.YLength + 10 > bed + 0.001 or bb.ZLength > bed + 0.001:
+        raise RuntimeError("Peça excede a mesa com brim: Central")
+    mesh = MeshPart.meshFromShape(Shape=sh_rot, LinearDeflection=0.06, AngularDeflection=0.12, Relative=False)
+    if not mesh.isSolid():
+        raise RuntimeError("Malha aberta: Central")
+    mesh.translate(-bb.XMin, -bb.YMin, -bb.ZMin)
+    out_stl = os.path.join(OUT, "Placa_Central.stl")
+    mesh.write(out_stl)
+    print("Placa_Central.stl atualizada (laterais e FCStd preservados):", out_stl, flush=True)
+    sys.exit(0)
+
 # Checagem da seção: folga mínima entre semicírculo interno do U e rampa a 45°.
 ramp_edge = doc.getObject("LineEsquerda2").Shape.Edges[0]
 arc_edge = doc.getObject("ArcEsquerda0").Shape.Edges[0]
 clearance = arc_edge.distToShape(ramp_edge)[0]
-t_val = float(params.WallThickness)
 print(f"Folga mínima U interno <-> rampa 45°: {clearance:.4f} mm (mínimo {t_val:.4f} mm)", flush=True)
 if clearance < t_val - 1e-4:
     raise RuntimeError(f"Folga entre semicírculo interno e rampa insuficiente: {clearance:.4f} mm")
@@ -370,38 +481,6 @@ y_plane_right = [v.Point.y for v in right_final.Shape.Vertexes if abs(v.Point.x 
 if abs(min(y_plane_left) - min(y_plane_center)) > 1e-4 or abs(min(y_plane_right) - min(y_plane_center)) > 1e-4:
     raise RuntimeError("Degrau encontrado no plano da parede (Y=0) na união")
 print(f"Plano da parede na união Y_min: esq={min(y_plane_left):.4f}, ctr={min(y_plane_center):.4f}, dir={min(y_plane_right):.4f} mm", flush=True)
-
-# Checagem global de overhangs em todas as peças (faces voltadas para baixo fora de Z=0).
-def check_overhangs(shape, label, max_deg=45.0):
-    worst = 0.0
-    for fi, face in enumerate(shape.Faces):
-        bb = face.BoundBox
-        if bb.ZMax < 1e-4:
-            # Face apoiada diretamente na mesa (Z=0).
-            continue
-        umin, umax, vmin, vmax = face.ParameterRange
-        us = [umin + (umax - umin) * k / 4.0 for k in range(5)]
-        vs = [vmin + (vmax - vmin) * k / 4.0 for k in range(5)]
-        for u in us:
-            for v in vs:
-                try:
-                    n = face.normalAt(u, v)
-                except Exception:
-                    continue
-                if n.z < -1e-6:
-                    horiz = math.hypot(n.x, n.y)
-                    deg = math.degrees(math.atan2(-n.z, horiz))
-                    if deg > worst:
-                        worst = deg
-                    if deg > max_deg + 0.01:
-                        raise RuntimeError(
-                            f"Overhang acima de {max_deg}° em {label} face {fi}: {deg:.2f}° (z~{bb.ZMin:.2f})"
-                        )
-    print(f"{label}: pior overhang fora da mesa = {worst:.4f}°", flush=True)
-
-
-max_z_allowed = float(params.TotalHeight)
-bed = float(params.PrintSize)
 
 for o, name in zip(finals, ["Esquerda", "Central", "Direita"]):
     original = o.Shape
