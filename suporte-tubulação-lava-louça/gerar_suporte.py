@@ -2,7 +2,8 @@
 """
 Suporte de mangueiras da lava-loucas - Opcao G
 Ø15 (entrada, pesado, sempre cheio) em cima, perto do parafuso.
-Ø21 (saida, leve) embaixo. Apenas 1 furo, no topo. Encaixe frontal (snap).
+Ø25 embaixo (variacao p/ adaptacao de 1/2 para 3/4). Apenas 1 furo,
+no topo. Encaixe frontal (snap). Centros a 30 mm (confirmado em uso).
 
 Requer: pip install trimesh manifold3d shapely numpy
 Uso:    python3 gerar_suporte.py
@@ -21,13 +22,13 @@ import trimesh
 from shapely.geometry import Polygon, box
 
 # ---------------- parametros (mm) ----------------
-ESPACAMENTOS_MM   = [30, 28]  # centro Ø15 -> centro Ø21; tubos entram pela lateral, sem folga de colocacao por cima
-PARAFUSO_ACIMA_MM = 24.0          # centro do parafuso -> centro do Ø15 (estimativa da foto: ~24)
+ESPACAMENTOS_MM   = [30]  # centro Ø15 -> centro Ø25; 30 mm confirmado em uso (28 removido)
+PARAFUSO_ACIMA_MM = 24.0          # centro do parafuso -> centro do Ø15 (confirmado em uso)
 TUBO_SUPERIOR_MM  = 15.0          # entrada, pesado
-TUBO_INFERIOR_MM  = 21.0          # saida, leve
+TUBO_INFERIOR_MM  = 25.0          # tubo inferior c/ adaptacao 1/2 -> 3/4
 FOLGA_DIAMETRO_MM = 1.0           # diametro interno do clipe = tubo + isto
 ABERTURA_SUP_MM   = 13.5          # abertura do snap (menor que o tubo = trava)
-ABERTURA_INF_MM   = 18.5
+ABERTURA_INF_MM   = 22.5          # mesma retencao da v3: abertura = tubo - 2,5
 PAREDE_CLIPE_MM   = 2.8
 LARGURA_CLIPE_SUP = 20.0          # clipe do pesado mais largo
 LARGURA_CLIPE_INF = 18.0
@@ -72,7 +73,8 @@ def gerar(espacamento):
     y_sup, y_inf = 0.0, -espacamento
     y_parafuso = PARAFUSO_ACIMA_MM
     y_topo = y_parafuso + 9
-    y_base = y_inf - 23  # espaco p/ mao-francesa do clipe inferior
+    r_ext_inf_base = (TUBO_INFERIOR_MM + FOLGA_DIAMETRO_MM) / 2 + PAREDE_CLIPE_MM
+    y_base = y_inf - r_ext_inf_base - MAO_FRANCESA_QUEDA - 4  # mao-francesa + margem
 
     partes = []
     # placa com cantos arredondados, perfil (x,y) extrudado em z
@@ -101,15 +103,6 @@ def gerar(espacamento):
                              (y_braco - MAO_FRANCESA_QUEDA, 2)])
         partes.append(extruir_yz(triangulo, x0, MAO_FRANCESA_LARGURA))
 
-    # nervura entre os clipes (face plana alinhada, 8 mm de largura)
-    r_ext_sup = (TUBO_SUPERIOR_MM + FOLGA_DIAMETRO_MM) / 2 + PAREDE_CLIPE_MM
-    r_ext_inf = (TUBO_INFERIOR_MM + FOLGA_DIAMETRO_MM) / 2 + PAREDE_CLIPE_MM
-    ny0, ny1 = y_inf + r_ext_inf - 2, y_sup - r_ext_sup + 2
-    if ny1 - ny0 > 3:
-        nervura = trimesh.creation.box(extents=[8, ny1 - ny0, 3.5])
-        nervura.apply_translation([x0 + 4, (ny0 + ny1) / 2, PLACA_ESPESSURA + 1.75])
-        partes.append(nervura)
-
     corpo = trimesh.boolean.union(partes, engine="manifold")
 
     # furo unico + escariado
@@ -117,7 +110,7 @@ def gerar(espacamento):
     furo.apply_translation([0, y_parafuso, PLACA_ESPESSURA / 2])
     cone = trimesh.creation.cone(radius=ESCARIADO_MM / 2, height=ESCARIADO_MM / 2, sections=48)
     cone.apply_transform(trimesh.transformations.rotation_matrix(math.pi, [1, 0, 0]))
-    cone.apply_translation([0, y_parafuso, PLACA_ESPESSURA - ESCARIADO_MM / 4])
+    cone.apply_translation([0, y_parafuso, PLACA_ESPESSURA])  # base larga na frente, apice p/ a parede
     corpo = trimesh.boolean.difference([corpo, furo, cone], engine="manifold")
 
     # orientacao de impressao: face plana (x=x0) para baixo
@@ -133,7 +126,7 @@ if __name__ == "__main__":
     pasta = os.path.dirname(os.path.abspath(__file__))
     for esp in ESPACAMENTOS_MM:
         m = gerar(esp)
-        nome = os.path.join(pasta, f"suporte-lava-loucas-G-v2-centros-{esp}mm.stl")
+        nome = os.path.join(pasta, f"suporte-lava-loucas-G-v4-inferior-25mm-centros-{esp}mm.stl")
         m.export(nome)
         bb = m.bounds[1] - m.bounds[0]
         print(f"{os.path.basename(nome)}: watertight={m.is_watertight} "
